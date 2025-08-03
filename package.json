@@ -1,0 +1,18 @@
+{
+  "name": "synaptic",
+  "version": "1.0.0",
+  "description": "🧠 Synaptic - 智能知识图谱可视化平台，连接思维，编织智慧",
+  "keywords": ["knowledge-graph", "ai", "visualization", "d3", "react", "nextjs"],
+  "author": "SGA Team",
+  "license": "MIT",
+  "dependencies": {
+    "@headlessui/react": "^2.2.7",
+    "framer-motion": "^12.23.12",
+    "lucide-react": "^0.536.0",
+    "react-dropzone": "^14.3.8",
+    "react-intersection-observer": "^9.16.0",
+    "reactflow": "^11.11.4",
+    "swr": "^2.3.4",
+    "zustand": "^5.0.7"
+  }
+}
