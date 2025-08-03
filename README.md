@@ -184,4 +184,4 @@ python test_api.py
 
 **🧠 Synaptic** - 连接思维，编织智慧的知识图谱平台 🚀
 
-*像神经突触一样连接知识，为 AI Agent 时代构建的智能平台*
+*像神经突触一样连接知识，为 AI Agent 时代构建的智能平台*"# synaptic" 
