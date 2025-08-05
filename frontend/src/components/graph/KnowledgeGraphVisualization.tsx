@@ -41,24 +41,58 @@ interface D3Link {
   isTemporary?: boolean;
 }
 
-// 数据转换函数：ReactFlow格式 -> D3.js格式
+// 数据转换函数：支持多种格式 -> D3.js格式
 const convertToD3Data = (nodes: any[], edges: any[]) => {
-  const d3Nodes: D3Node[] = nodes.map(node => ({
-    id: node.id,
-    name: node.data.label,
-    type: node.data.type,
-    isTemporary: node.data.isTemporary,
-    value: Math.max(15, (node.data.count || 1) * 2), // 更大的节点，基于关联数量
-    color: getNodeColor(node.data.type, node.data.isTemporary)
-  }));
+  console.log('转换数据到D3格式:', { nodes: nodes.length, edges: edges.length });
 
-  const d3Links: D3Link[] = edges.map(edge => ({
-    source: edge.source,
-    target: edge.target,
-    type: edge.label,
-    isTemporary: edge.data?.isTemporary || false
-  }));
+  const d3Nodes: D3Node[] = nodes.map(node => {
+    // 支持多种数据格式
+    let id, name, type, isTemporary, count;
 
+    if (node.data) {
+      // ReactFlow格式
+      id = node.id;
+      name = node.data.label || node.data.name || node.id;
+      type = node.data.type || 'unknown';
+      isTemporary = node.data.isTemporary || false;
+      count = node.data.count || 1;
+    } else {
+      // 简单格式或API格式
+      id = node.id;
+      name = node.name || node.label || node.id;
+      type = node.type || 'unknown';
+      isTemporary = node.isTemporary || false;
+      count = node.count || node.value || 1;
+    }
+
+    return {
+      id,
+      name,
+      type,
+      isTemporary,
+      value: Math.max(15, count * 2),
+      color: getNodeColor(type, isTemporary)
+    };
+  });
+
+  // 创建节点ID集合，用于过滤有效的边
+  const nodeIds = new Set(d3Nodes.map(node => node.id));
+
+  // 只保留源节点和目标节点都存在的边
+  const d3Links: D3Link[] = edges
+    .filter(edge => {
+      const sourceId = edge.source || edge.from;
+      const targetId = edge.target || edge.to;
+      return nodeIds.has(sourceId) && nodeIds.has(targetId);
+    })
+    .map(edge => ({
+      source: edge.source || edge.from,
+      target: edge.target || edge.to,
+      type: edge.label || edge.type || 'related',
+      isTemporary: edge.data?.isTemporary || edge.isTemporary || false
+    }));
+
+  console.log('转换结果:', { d3Nodes: d3Nodes.length, d3Links: d3Links.length });
   return { nodes: d3Nodes, links: d3Links };
 };
 
@@ -423,7 +457,7 @@ const coreNodes: Node[] = [
 ];
 
 // 临时知识图谱数据（示例）
-const temporaryNodes: Node[] = [
+const sampleTemporaryNodes: Node[] = [
   {
     id: 'temp_1',
     type: 'entity',
@@ -651,7 +685,7 @@ const coreEdges: Edge[] = [
   },
 ];
 
-const temporaryEdges: Edge[] = [
+const sampleTemporaryEdges: Edge[] = [
   {
     id: 'temp_e1',
     source: '1',
@@ -677,10 +711,35 @@ interface KnowledgeGraphVisualizationProps {
   sessionId?: string;
 }
 
+// 简单的内存缓存
+const graphDataCache = new Map<string, {
+  permanentNodes: any[];
+  permanentEdges: any[];
+  temporaryNodes: any[];
+  temporaryEdges: any[];
+  timestamp: number;
+}>();
+
+const CACHE_DURATION = 5 * 60 * 1000; // 5分钟缓存
+
 const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = ({
   className = '',
   sessionId
 }) => {
+  // 客户端渲染检查，避免hydration错误
+  const [isMounted, setIsMounted] = useState(false);
+
+  // 加载状态
+  const [isLoading, setIsLoading] = useState(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+
+  // 原始数据状态
+  const [permanentNodes, setPermanentNodes] = useState<any[]>([]);
+  const [permanentEdges, setPermanentEdges] = useState<any[]>([]);
+  const [temporaryNodes, setTemporaryNodes] = useState<any[]>([]);
+  const [temporaryEdges, setTemporaryEdges] = useState<any[]>([]);
+
+  // 显示数据状态
   const [nodes, setNodes] = useState<any[]>([]);
   const [edges, setEdges] = useState<any[]>([]);
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
@@ -688,45 +747,223 @@ const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = 
   const [showTemporary, setShowTemporary] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedNodeType, setSelectedNodeType] = useState('all');
+  const [isAutoRefresh, setIsAutoRefresh] = useState(true);
+  const [lastUpdateTime, setLastUpdateTime] = useState<Date>(new Date());
 
-  // 移除了ReactFlow的回调函数，现在使用D3.js
-
-  // 初始化图谱数据
+  // 客户端挂载检查
   useEffect(() => {
-    const loadGraphData = () => {
-      let nodesToShow: Node[] = [];
-      let edgesToShow: Edge[] = [];
+    setIsMounted(true);
+  }, []);
 
-      switch (graphMode) {
-        case 'core':
-          nodesToShow = coreNodes;
-          edgesToShow = coreEdges;
-          break;
-        case 'temporary':
-          nodesToShow = temporaryNodes;
-          edgesToShow = temporaryEdges;
-          break;
-        case 'mixed':
-        default:
-          nodesToShow = [...coreNodes, ...(showTemporary ? temporaryNodes : [])];
-          edgesToShow = [...coreEdges, ...(showTemporary ? temporaryEdges : [])];
-          break;
+  // 从后端API获取原始图谱数据
+  useEffect(() => {
+    const loadRawGraphData = async () => {
+      const cacheKey = sessionId || 'default';
+
+      // 检查缓存
+      const cached = graphDataCache.get(cacheKey);
+      if (cached && (Date.now() - cached.timestamp) < CACHE_DURATION) {
+        console.log('使用缓存数据');
+        setPermanentNodes(cached.permanentNodes);
+        setPermanentEdges(cached.permanentEdges);
+        setTemporaryNodes(cached.temporaryNodes);
+        setTemporaryEdges(cached.temporaryEdges);
+        setHasLoadedOnce(true);
+        return;
       }
 
-      setNodes(nodesToShow);
-      setEdges(edgesToShow);
+      setIsLoading(true);
+      try {
+        console.log('开始加载知识图谱数据...');
+
+        // 获取永久图谱数据
+        const permanentResponse = await fetch('/api/v1/graphs/permanent');
+        const permanentData = await permanentResponse.json();
+        console.log('永久图谱数据:', permanentData);
+
+        // 获取临时图谱数据（如果有sessionId）
+        let temporaryData = { nodes: [], edges: [] };
+        if (sessionId) {
+          try {
+            const temporaryResponse = await fetch(`/api/v1/graphs/temporary/${sessionId}`);
+            temporaryData = await temporaryResponse.json();
+            console.log('临时图谱数据:', temporaryData);
+          } catch (error) {
+            console.log('获取临时图谱数据失败，使用空数据:', error);
+          }
+        }
+
+        // 解析数据格式 - 添加详细日志
+        console.log('解析永久数据结构:', Object.keys(permanentData));
+        console.log('解析临时数据结构:', Object.keys(temporaryData));
+
+        const permNodes = permanentData.permanent?.nodes || permanentData.nodes || [];
+        const permEdges = permanentData.permanent?.edges || permanentData.edges || [];
+        const tempNodes = temporaryData.temporary?.nodes || temporaryData.nodes || [];
+        const tempEdges = temporaryData.temporary?.edges || temporaryData.edges || [];
+
+        console.log('解析结果 - 永久节点:', permNodes.length, '永久边:', permEdges.length);
+        console.log('解析结果 - 临时节点:', tempNodes.length, '临时边:', tempEdges.length);
+
+        // 如果没有数据，使用示例数据
+        if (permNodes.length === 0 && tempNodes.length === 0) {
+          console.log('没有获取到图谱数据，使用示例数据');
+          setPermanentNodes(coreNodes);
+          setPermanentEdges(coreEdges);
+          setTemporaryNodes(sampleTemporaryNodes);
+          setTemporaryEdges(sampleTemporaryEdges);
+
+          // 缓存示例数据
+          graphDataCache.set(cacheKey, {
+            permanentNodes: coreNodes,
+            permanentEdges: coreEdges,
+            temporaryNodes: sampleTemporaryNodes,
+            temporaryEdges: sampleTemporaryEdges,
+            timestamp: Date.now()
+          });
+        } else {
+          console.log('使用真实数据');
+          setPermanentNodes(permNodes);
+          setPermanentEdges(permEdges);
+          setTemporaryNodes(tempNodes);
+          setTemporaryEdges(tempEdges);
+
+          // 缓存真实数据
+          graphDataCache.set(cacheKey, {
+            permanentNodes: permNodes,
+            permanentEdges: permEdges,
+            temporaryNodes: tempNodes,
+            temporaryEdges: tempEdges,
+            timestamp: Date.now()
+          });
+        }
+
+        setLastUpdateTime(new Date());
+        setHasLoadedOnce(true);
+
+      } catch (error) {
+        console.error('加载图谱数据失败:', error);
+        // 出错时使用示例数据
+        setPermanentNodes(coreNodes);
+        setPermanentEdges(coreEdges);
+        setTemporaryNodes(sampleTemporaryNodes);
+        setTemporaryEdges(sampleTemporaryEdges);
+        setHasLoadedOnce(true);
+      } finally {
+        setIsLoading(false);
+      }
     };
 
-    loadGraphData();
-  }, [graphMode, showTemporary, setNodes, setEdges]);
+    loadRawGraphData();
+  }, [sessionId, hasLoadedOnce]);
+
+  // 根据模式和过滤条件更新显示数据
+  useEffect(() => {
+    console.log('=== 更新显示数据 ===');
+    console.log('模式:', graphMode, '显示临时:', showTemporary);
+    console.log('永久节点数量:', permanentNodes.length, '临时节点数量:', temporaryNodes.length);
+
+    let nodesToShow: any[] = [];
+    let edgesToShow: any[] = [];
+
+    switch (graphMode) {
+      case 'core':
+        nodesToShow = [...permanentNodes];
+        edgesToShow = [...permanentEdges];
+        console.log('核心模式 - 节点:', nodesToShow.length, '边:', edgesToShow.length);
+        break;
+      case 'temporary':
+        nodesToShow = [...temporaryNodes];
+        edgesToShow = [...temporaryEdges];
+        console.log('临时模式 - 节点:', nodesToShow.length, '边:', edgesToShow.length);
+        console.log('临时节点详情:', temporaryNodes.map(n => ({ id: n.id, label: n.data?.label || n.label })));
+        break;
+      case 'mixed':
+      default:
+        nodesToShow = [...permanentNodes];
+        edgesToShow = [...permanentEdges];
+        if (showTemporary) {
+          nodesToShow = [...nodesToShow, ...temporaryNodes];
+          edgesToShow = [...edgesToShow, ...temporaryEdges];
+        }
+        console.log('混合模式 - 节点:', nodesToShow.length, '边:', edgesToShow.length);
+        break;
+    }
+
+    // 应用搜索过滤
+    if (searchTerm) {
+      nodesToShow = nodesToShow.filter(node =>
+        node.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        node.label?.toLowerCase().includes(searchTerm.toLowerCase())
+      );
+    }
+
+    // 应用类型过滤
+    if (selectedNodeType !== 'all') {
+      nodesToShow = nodesToShow.filter(node => node.type === selectedNodeType);
+    }
+
+    setNodes(nodesToShow);
+    setEdges(edgesToShow);
+  }, [permanentNodes, permanentEdges, temporaryNodes, temporaryEdges, graphMode, showTemporary, searchTerm, selectedNodeType]);
+
+  // 自动刷新机制 - 只更新原始数据，不直接更新显示数据
+  useEffect(() => {
+    if (!isAutoRefresh) return;
+
+    const interval = setInterval(async () => {
+      console.log('自动刷新知识图谱数据...');
+      try {
+        // 重新获取数据
+        const permanentResponse = await fetch('/api/v1/graphs/permanent');
+        const permanentData = await permanentResponse.json();
+
+        let temporaryData = { nodes: [], edges: [] };
+        if (sessionId) {
+          try {
+            const temporaryResponse = await fetch(`/api/v1/graphs/temporary/${sessionId}`);
+            temporaryData = await temporaryResponse.json();
+          } catch (error) {
+            console.log('获取临时图谱数据失败:', error);
+          }
+        }
+
+        // 解析数据格式
+        const newPermNodes = permanentData.permanent?.nodes || permanentData.nodes || [];
+        const newPermEdges = permanentData.permanent?.edges || permanentData.edges || [];
+        const newTempNodes = temporaryData.temporary?.nodes || temporaryData.nodes || [];
+        const newTempEdges = temporaryData.temporary?.edges || temporaryData.edges || [];
+
+        // 检查数据是否有变化
+        const totalNewNodes = newPermNodes.length + newTempNodes.length;
+        const currentTotalNodes = permanentNodes.length + temporaryNodes.length;
+
+        if (totalNewNodes !== currentTotalNodes) {
+          console.log(`图谱数据有更新: ${currentTotalNodes} -> ${totalNewNodes} 个节点`);
+
+          // 更新原始数据状态，让其他 useEffect 处理显示逻辑
+          setPermanentNodes(newPermNodes);
+          setPermanentEdges(newPermEdges);
+          setTemporaryNodes(newTempNodes);
+          setTemporaryEdges(newTempEdges);
+          setLastUpdateTime(new Date());
+        }
+
+      } catch (error) {
+        console.error('自动刷新失败:', error);
+      }
+    }, 5000); // 每5秒刷新一次
+
+    return () => clearInterval(interval);
+  }, [isAutoRefresh, sessionId, graphMode, showTemporary, nodes.length]);
 
   // 搜索和过滤功能
   const filteredNodes = nodes.filter(node => {
     const matchesSearch = searchTerm === '' ||
-      node.data.label.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (node.data.description && node.data.description.toLowerCase().includes(searchTerm.toLowerCase()));
+      node.data?.label?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (node.data?.description && node.data.description.toLowerCase().includes(searchTerm.toLowerCase()));
 
-    const matchesType = selectedNodeType === 'all' || node.data.type === selectedNodeType;
+    const matchesType = selectedNodeType === 'all' || node.data?.type === selectedNodeType;
 
     return matchesSearch && matchesType;
   });
@@ -803,7 +1040,10 @@ const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = 
                     key={mode.id}
                     whileHover={{ scale: 1.02 }}
                     whileTap={{ scale: 0.98 }}
-                    onClick={() => setGraphMode(mode.id as any)}
+                    onClick={() => {
+                      console.log('切换图谱模式:', mode.id);
+                      setGraphMode(mode.id as any);
+                    }}
                     className={`w-full flex items-center space-x-3 p-3 rounded-lg border transition-all ${
                       isSelected
                         ? `bg-${mode.color}-50 border-${mode.color}-300 text-${mode.color}-700`
@@ -834,7 +1074,10 @@ const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = 
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium text-gray-700">显示临时节点</span>
                 <button
-                  onClick={() => setShowTemporary(!showTemporary)}
+                  onClick={() => {
+                    console.log('切换临时节点显示:', !showTemporary);
+                    setShowTemporary(!showTemporary);
+                  }}
                   className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
                     showTemporary ? 'bg-blue-600' : 'bg-gray-200'
                   }`}
@@ -878,6 +1121,30 @@ const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = 
             </select>
           </div>
 
+          {/* Auto Refresh Control */}
+          <div>
+            <h3 className="text-sm font-medium text-gray-700 mb-3">实时更新</h3>
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-gray-600">自动刷新</span>
+                <button
+                  onClick={() => setIsAutoRefresh(!isAutoRefresh)}
+                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                    isAutoRefresh ? 'bg-green-600' : 'bg-gray-200'
+                  }`}
+                >
+                  <motion.span
+                    animate={{ x: isAutoRefresh ? 20 : 4 }}
+                    className="inline-block h-4 w-4 transform rounded-full bg-white transition"
+                  />
+                </button>
+              </div>
+              <div className="text-xs text-gray-500">
+                最后更新: {isMounted ? lastUpdateTime.toLocaleTimeString() : '--:--:--'}
+              </div>
+            </div>
+          </div>
+
           {/* Statistics */}
           <div>
             <h3 className="text-sm font-medium text-gray-700 mb-3">图谱统计</h3>
@@ -893,7 +1160,7 @@ const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = 
               <div className="flex items-center justify-between text-sm">
                 <span className="text-gray-600">临时节点</span>
                 <span className="font-medium text-orange-600">
-                  {nodes.filter(n => n.data.isTemporary).length}
+                  {nodes.filter(n => n.data?.isTemporary).length}
                 </span>
               </div>
             </div>
@@ -914,21 +1181,36 @@ const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = 
 
       {/* 主图谱画布 */}
       <div className="flex-1 relative">
+        {/* 加载状态 */}
+        {isLoading && (
+          <div className="absolute inset-0 bg-white bg-opacity-75 flex items-center justify-center z-50">
+            <div className="flex flex-col items-center space-y-4">
+              <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
+              <p className="text-gray-600 font-medium">正在加载知识图谱...</p>
+            </div>
+          </div>
+        )}
+
         {/* D3.js 知识图谱 */}
         <div className="relative w-full h-full">
-          <D3ForceGraph
-            nodes={convertToD3Data(nodes, edges).nodes}
-            links={convertToD3Data(nodes, edges).links}
-            width={800}
-            height={600}
-            onNodeClick={(node) => {
-              // 转换回ReactFlow格式用于侧边栏显示
-              const reactFlowNode = nodes.find(n => n.id === node.id);
-              if (reactFlowNode) {
-                setSelectedNode(reactFlowNode);
-              }
-            }}
-          />
+          {(() => {
+            const d3Data = convertToD3Data(nodes, edges);
+            return (
+              <D3ForceGraph
+                nodes={d3Data.nodes}
+                links={d3Data.links}
+                width={800}
+                height={600}
+                onNodeClick={(node) => {
+                  // 转换回ReactFlow格式用于侧边栏显示
+                  const reactFlowNode = nodes.find(n => n.id === node.id);
+                  if (reactFlowNode) {
+                    setSelectedNode(reactFlowNode);
+                  }
+                }}
+              />
+            );
+          })()}
 
           {/* 图谱信息面板 */}
           <div className="absolute top-4 right-4">
@@ -990,31 +1272,31 @@ const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = 
                 {/* 基本信息 */}
                 <div className="bg-gray-50 rounded-lg p-3">
                   <div className="flex items-center space-x-2 mb-2">
-                    {selectedNode.data.type === 'person' && <Users className="w-5 h-5 text-blue-500" />}
-                    {selectedNode.data.type === 'organization' && <Building className="w-5 h-5 text-green-500" />}
-                    {selectedNode.data.type === 'concept' && <Lightbulb className="w-5 h-5 text-purple-500" />}
+                    {selectedNode.data?.type === 'person' && <Users className="w-5 h-5 text-blue-500" />}
+                    {selectedNode.data?.type === 'organization' && <Building className="w-5 h-5 text-green-500" />}
+                    {selectedNode.data?.type === 'concept' && <Lightbulb className="w-5 h-5 text-purple-500" />}
                     <h4 className="font-semibold text-gray-900">基本信息</h4>
                   </div>
 
                   <div className="space-y-2">
                     <div>
                       <label className="text-sm font-medium text-gray-700">名称</label>
-                      <p className="text-gray-900 mt-1 font-medium">{selectedNode.data.label}</p>
+                      <p className="text-gray-900 mt-1 font-medium">{selectedNode.data?.label || selectedNode.id}</p>
                     </div>
 
                     <div>
                       <label className="text-sm font-medium text-gray-700">类型</label>
                       <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium mt-1 ${
-                        selectedNode.data.type === 'person' ? 'bg-blue-100 text-blue-800' :
-                        selectedNode.data.type === 'organization' ? 'bg-green-100 text-green-800' :
+                        selectedNode.data?.type === 'person' ? 'bg-blue-100 text-blue-800' :
+                        selectedNode.data?.type === 'organization' ? 'bg-green-100 text-green-800' :
                         'bg-purple-100 text-purple-800'
                       }`}>
-                        {selectedNode.data.type === 'person' ? '人员' :
-                         selectedNode.data.type === 'organization' ? '组织' : '概念'}
+                        {selectedNode.data?.type === 'person' ? '人员' :
+                         selectedNode.data?.type === 'organization' ? '组织' : '概念'}
                       </span>
                     </div>
 
-                    {selectedNode.data.description && (
+                    {selectedNode.data?.description && (
                       <div>
                         <label className="text-sm font-medium text-gray-700">描述</label>
                         <p className="text-gray-600 mt-1">{selectedNode.data.description}</p>
@@ -1024,9 +1306,9 @@ const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = 
                     <div>
                       <label className="text-sm font-medium text-gray-700">状态</label>
                       <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium mt-1 ${
-                        selectedNode.data.isTemporary ? 'bg-orange-100 text-orange-800' : 'bg-green-100 text-green-800'
+                        selectedNode.data?.isTemporary ? 'bg-orange-100 text-orange-800' : 'bg-green-100 text-green-800'
                       }`}>
-                        {selectedNode.data.isTemporary ? '临时节点' : '核心节点'}
+                        {selectedNode.data?.isTemporary ? '临时节点' : '核心节点'}
                       </span>
                     </div>
                   </div>
@@ -1050,13 +1332,13 @@ const KnowledgeGraphVisualization: React.FC<KnowledgeGraphVisualizationProps> = 
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-gray-600">总关联数</span>
-                      <span className="font-medium text-gray-900">{selectedNode.data.count || 0}</span>
+                      <span className="font-medium text-gray-900">{selectedNode.data?.count || 0}</span>
                     </div>
                   </div>
                 </div>
 
                 {/* 文件信息 */}
-                {selectedNode.data.files && selectedNode.data.files.length > 0 && (
+                {selectedNode.data?.files && selectedNode.data.files.length > 0 && (
                   <div className="bg-green-50 rounded-lg p-3">
                     <div className="flex items-center space-x-2 mb-2">
                       <FileText className="w-5 h-5 text-green-500" />

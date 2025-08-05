@@ -99,13 +99,19 @@ class OpenAIGenericClient(LLMClient):
             elif m.role == 'system':
                 openai_messages.append({'role': 'system', 'content': m.content})
         try:
-            response = await self.client.chat.completions.create(
-                model=self.model or DEFAULT_MODEL,
-                messages=openai_messages,
-                temperature=self.temperature,
-                max_tokens=self.max_tokens,
-                response_format={'type': 'json_object'},
-            )
+            # 检查是否是DeepSeek API，如果是则不使用response_format
+            request_params = {
+                'model': self.model or DEFAULT_MODEL,
+                'messages': openai_messages,
+                'temperature': self.temperature,
+                'max_tokens': self.max_tokens,
+            }
+
+            # 只有非DeepSeek API才使用response_format
+            if not (hasattr(self.client, 'base_url') and 'deepseek' in str(self.client.base_url)):
+                request_params['response_format'] = {'type': 'json_object'}
+
+            response = await self.client.chat.completions.create(**request_params)
             result = response.choices[0].message.content or ''
             return json.loads(result)
         except openai.RateLimitError as e:

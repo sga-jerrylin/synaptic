@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import Head from 'next/head';
 import ClaudeLayout from '../../src/components/layout/ClaudeLayout';
-import ClaudeChatInterface from '../../src/components/chat/ClaudeChatInterface';
+import EnhancedChatInterface from '../../src/components/chat/EnhancedChatInterface';
 import ChatHistory from '../../src/components/chat/ChatHistory';
 import { MessageSquare, History, X } from 'lucide-react';
 
@@ -74,7 +74,7 @@ export default function ChatPage() {
 
             {/* 聊天界面 */}
             <div className="flex-1">
-              <ClaudeChatInterface chatId={currentChatId} />
+              <EnhancedChatInterface />
             </div>
           </div>
         </div>

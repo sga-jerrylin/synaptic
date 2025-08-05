@@ -47,6 +47,13 @@ const Sidebar: React.FC<SidebarProps> = ({ isCollapsed = false, onToggle }) => {
       badge: '新'
     },
     {
+      id: 'analysis',
+      label: '文档分析',
+      icon: Brain,
+      href: '/analysis',
+      badge: '热门'
+    },
+    {
       id: 'graph',
       label: '知识图谱',
       icon: Network,

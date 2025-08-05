@@ -29,7 +29,7 @@ interface ChatMessageProps {
   timestamp: Date;
   isTyping?: boolean;
   sources?: Source[];
-  contextMode?: 'core' | 'mixed';
+  contextMode?: 'core' | 'temporary' | 'mixed';
   onRegenerate?: () => void;
   onFeedback?: (type: 'like' | 'dislike') => void;
 }
@@ -81,6 +81,8 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     switch (contextMode) {
       case 'core':
         return <Database className="w-3 h-3 text-blue-500" />;
+      case 'temporary':
+        return <Clock className="w-3 h-3 text-orange-500" />;
       case 'mixed':
         return <Sparkles className="w-3 h-3 text-purple-500" />;
       default:
@@ -133,7 +135,10 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
             {type === 'assistant' && contextMode && (
               <div className="flex items-center gap-2 mb-2 text-xs text-gray-500 dark:text-gray-400">
                 {getContextIcon()}
-                <span>{contextMode === 'core' ? '核心知识库' : '混合上下文'}</span>
+                <span>
+                  {contextMode === 'core' ? '核心知识库' :
+                   contextMode === 'temporary' ? '临时上下文' : '混合上下文'}
+                </span>
               </div>
             )}
 

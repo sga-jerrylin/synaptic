@@ -1,7 +1,7 @@
 import React from 'react';
 import Head from 'next/head';
 import ClaudeLayout from '../../src/components/layout/ClaudeLayout';
-import ClaudeChatInterface from '../../src/components/chat/ClaudeChatInterface';
+import EnhancedChatInterface from '../../src/components/chat/EnhancedChatInterface';
 
 export default function NewChatPage() {
   return (
@@ -13,7 +13,7 @@ export default function NewChatPage() {
       </Head>
 
       <ClaudeLayout>
-        <ClaudeChatInterface />
+        <EnhancedChatInterface />
       </ClaudeLayout>
     </>
   );

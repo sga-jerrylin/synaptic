@@ -19,6 +19,15 @@ interface AttachedFile {
   size: number;
   type: string;
   url?: string;
+  uploadResult?: any;
+  uploadError?: string;
+  analysisResult?: {
+    file_id: string;
+    entities: any[];
+    relations: any[];
+    graph_data: any;
+    content_preview: string;
+  };
 }
 
 interface ChatInputProps {
@@ -40,6 +49,13 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const [isUploading, setIsUploading] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // 调试：检查ref是否正确设置
+  useEffect(() => {
+    console.log('ChatInput组件已挂载');
+    console.log('fileInputRef.current:', fileInputRef.current);
+    console.log('textareaRef.current:', textareaRef.current);
+  }, []);
 
   // 自动调整文本框高度
   useEffect(() => {
@@ -67,24 +83,60 @@ const ChatInput: React.FC<ChatInputProps> = ({
   };
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    console.log('文件选择事件触发', e.target.files);
     const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
+    if (files.length === 0) {
+      console.log('没有选择文件');
+      return;
+    }
 
+    console.log('开始处理文件:', files.map(f => f.name));
     setIsUploading(true);
     
     try {
       const newFiles: AttachedFile[] = await Promise.all(
         files.map(async (file) => {
-          // 这里可以添加文件上传到服务器的逻辑
-          const url = URL.createObjectURL(file);
-          
-          return {
-            id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-            name: file.name,
-            size: file.size,
-            type: file.type,
-            url
-          };
+          console.log('开始上传文件:', file.name);
+
+          // 上传文件到后端
+          const formData = new FormData();
+          formData.append('file', file);
+
+          try {
+            // 使用新的文件分析接口
+            const response = await fetch('http://localhost:8000/api/v1/enhanced-chat/upload-and-analyze', {
+              method: 'POST',
+              body: formData,
+            });
+
+            if (!response.ok) {
+              throw new Error(`分析失败: ${response.statusText}`);
+            }
+
+            const result = await response.json();
+            console.log('文件分析成功:', result);
+
+            return {
+              id: result.file_id || Date.now().toString() + Math.random().toString(36).substr(2, 9),
+              name: file.name,
+              size: file.size,
+              type: file.type,
+              url: URL.createObjectURL(file),
+              uploadResult: result,
+              analysisResult: result // 保存分析结果
+            };
+          } catch (uploadError) {
+            console.error('文件上传失败:', uploadError);
+            // 即使上传失败，也保留文件在界面中，但标记为失败
+            return {
+              id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+              name: file.name,
+              size: file.size,
+              type: file.type,
+              url: URL.createObjectURL(file),
+              uploadError: uploadError instanceof Error ? uploadError.message : '上传失败'
+            };
+          }
         })
       );
 
@@ -131,6 +183,23 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
   return (
     <div className="border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4">
+      {/* 测试按钮 - 完全独立 */}
+      <div className="mb-4 p-2 bg-yellow-100 border border-yellow-300 rounded">
+        <p className="text-sm text-yellow-800 mb-2">调试：独立测试按钮</p>
+        <button
+          onClick={() => {
+            console.log('🔥 独立测试按钮被点击了！');
+            alert('独立测试按钮工作正常！');
+            if (fileInputRef.current) {
+              fileInputRef.current.click();
+            }
+          }}
+          className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
+          style={{ zIndex: 9999 }}
+        >
+          🔥 测试文件上传
+        </button>
+      </div>
       {/* 附件预览 */}
       {attachedFiles.length > 0 && (
         <div className="mb-3 flex flex-wrap gap-2">
@@ -146,6 +215,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
               <span className="text-gray-500 text-xs">
                 {formatFileSize(file.size)}
               </span>
+              {file.uploadResult && (
+                <span className="text-green-500 text-xs">✓</span>
+              )}
+              {file.uploadError && (
+                <span className="text-red-500 text-xs" title={file.uploadError}>✗</span>
+              )}
               <button
                 onClick={() => removeFile(file.id)}
                 className="text-gray-400 hover:text-red-500 transition-colors"
@@ -179,7 +254,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
           />
           
           {/* 右侧按钮组 */}
-          <div className="absolute right-3 bottom-3 flex items-center gap-2">
+          <div className="absolute right-3 bottom-3 flex items-center gap-2" style={{ zIndex: 10 }}>
             {/* 表情按钮 */}
             <button
               type="button"
@@ -207,12 +282,50 @@ const ChatInput: React.FC<ChatInputProps> = ({
             {/* 附件按钮 */}
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={(e) => {
+                console.log('=== 文件上传按钮点击事件 ===');
+                console.log('事件对象:', e);
+                console.log('按钮是否禁用:', isUploading);
+                console.log('fileInputRef.current:', fileInputRef.current);
+
+                e.preventDefault();
+                e.stopPropagation();
+
+                if (fileInputRef.current) {
+                  console.log('准备触发文件选择...');
+                  try {
+                    fileInputRef.current.click();
+                    console.log('文件选择已触发');
+                  } catch (error) {
+                    console.error('触发文件选择失败:', error);
+                  }
+                } else {
+                  console.error('fileInputRef.current 为空!');
+                  // 备用方案：创建临时文件输入
+                  const tempInput = document.createElement('input');
+                  tempInput.type = 'file';
+                  tempInput.multiple = true;
+                  tempInput.accept = '.txt,.pdf,.doc,.docx,.md,.json,.csv,.xlsx,.png,.jpg,.jpeg,.gif,.webp';
+                  tempInput.onchange = (e) => {
+                    console.log('临时文件输入触发');
+                    handleFileSelect(e as any);
+                  };
+                  tempInput.click();
+                }
+              }}
               disabled={isUploading}
-              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 
+              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300
                         hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors
-                        disabled:opacity-50 disabled:cursor-not-allowed"
+                        disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer
+                        relative"
               title="添加附件"
+              style={{
+                pointerEvents: 'auto',
+                zIndex: 20,
+                position: 'relative',
+                backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                border: '1px solid rgba(59, 130, 246, 0.3)'
+              }}
             >
               {isUploading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -260,7 +373,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
         multiple
         accept=".txt,.pdf,.doc,.docx,.md,.json,.csv,.xlsx,.png,.jpg,.jpeg,.gif,.webp"
         onChange={handleFileSelect}
-        className="hidden"
+        style={{ display: 'none' }}
+        onClick={() => console.log('文件输入被点击')}
       />
     </div>
   );

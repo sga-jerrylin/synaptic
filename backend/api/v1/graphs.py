@@ -107,39 +107,76 @@ async def get_permanent_graph(
         # 获取节点和边数据
         try:
             # 使用 Graphiti 的搜索功能获取图谱数据
-            search_result = await engine.permanent_graphiti.search(
-                query="",  # 空查询获取所有数据
-                num_results=limit
-            )
+            logger.info("开始Graphiti搜索...")
 
-            # 转换节点数据（暂时为空，因为新API主要返回边）
+            # 使用Graphiti的正确API方法获取图谱数据
+            nodes_data = []
+            edges_data = []
+
+            try:
+                # 使用search_方法获取完整的搜索结果
+                logger.info("使用Graphiti search_方法获取图谱数据...")
+
+                # 使用高级搜索方法，获取完整的SearchResults对象
+                from graphiti_core.search.search_config_recipes import COMBINED_HYBRID_SEARCH_CROSS_ENCODER
+
+                search_results = await engine.permanent_graphiti.search_(
+                    query="",  # 空查询获取所有数据
+                    config=COMBINED_HYBRID_SEARCH_CROSS_ENCODER
+                )
+
+                if search_results:
+                    if hasattr(search_results, 'nodes') and search_results.nodes:
+                        nodes_data = search_results.nodes
+                        logger.info(f"获取到 {len(nodes_data)} 个节点")
+
+                    if hasattr(search_results, 'edges') and search_results.edges:
+                        edges_data = search_results.edges
+                        logger.info(f"获取到 {len(edges_data)} 条边")
+
+            except Exception as e:
+                logger.warning(f"search_方法失败: {e}")
+
+                # 如果search_失败，尝试基础search方法
+                try:
+                    logger.info("回退到基础search方法...")
+                    search_result = await engine.permanent_graphiti.search(
+                        query="",
+                        num_results=limit
+                    )
+                    if search_result:
+                        edges_data = search_result
+                        logger.info(f"基础搜索方法返回 {len(edges_data)} 条边")
+                except Exception as search_e:
+                    logger.warning(f"基础搜索方法也失败: {search_e}")
+
+            logger.info(f"最终获取到: {len(nodes_data)} 个节点, {len(edges_data)} 条边")
+
+            # 转换节点数据
             nodes = []
+            for node in nodes_data:
+                try:
+                    node_data = engine._serialize_node(node)
+                    viz_node = convert_node_to_viz_format(node_data, is_temp=False)
+                    nodes.append(viz_node)
+                except Exception as e:
+                    logger.warning(f"转换节点失败: {e}")
 
             # 转换边数据
             edges = []
-            for edge in search_result:
-                edge_data = engine._serialize_edge(edge)
-                viz_edge = convert_edge_to_viz_format(edge_data, is_temp=False)
-                edges.append(viz_edge)
-            
-            # 如果没有搜索结果，尝试直接获取图谱数据
+            for edge in edges_data:
+                try:
+                    edge_data = engine._serialize_edge(edge)
+                    viz_edge = convert_edge_to_viz_format(edge_data, is_temp=False)
+                    edges.append(viz_edge)
+                except Exception as e:
+                    logger.warning(f"转换边失败: {e}")
+
+            logger.info(f"成功转换 {len(nodes)} 个节点和 {len(edges)} 条边")
+
+            # 如果仍然没有数据，记录警告但不返回示例数据
             if not nodes and not edges:
-                # 创建示例数据以便测试
-                nodes = [
-                    GraphNode(
-                        id="sample_1",
-                        label="示例节点",
-                        type="Entity",
-                        properties={"description": "这是一个示例节点"},
-                        style={
-                            "border": "2px solid #1890ff",
-                            "backgroundColor": "#e6f7ff",
-                            "opacity": 1.0,
-                            "color": "#1890ff"
-                        }
-                    )
-                ]
-                edges = []
+                logger.warning("未能获取到任何图谱数据，返回空图谱")
             
         except Exception as e:
             logger.warning(f"获取图谱数据时出错: {e}，返回空图谱")
@@ -249,6 +286,205 @@ async def get_combined_graph(
     except Exception as e:
         logger.error(f"获取组合图谱失败: {e}")
         raise HTTPException(status_code=500, detail=f"获取组合图谱失败: {str(e)}")
+
+@router.post("/test-jina-embedding")
+async def test_jina_embedding(
+    engine: CIPHybridEngine = Depends(get_engine)
+):
+    """测试Jina AI embedding的实际输出维度"""
+    try:
+        if not engine.permanent_graphiti:
+            await engine.initialize()
+
+        # 测试embedding
+        test_text = "测试文本"
+        embedding = await engine.permanent_graphiti.embedder.create(test_text)
+
+        logger.info(f"Jina AI embedding测试结果:")
+        logger.info(f"  输入文本: {test_text}")
+        logger.info(f"  输出维度: {len(embedding)}")
+        logger.info(f"  前5个值: {embedding[:5]}")
+
+        return {
+            "success": True,
+            "text": test_text,
+            "dimension": len(embedding),
+            "sample_values": embedding[:5]
+        }
+    except Exception as e:
+        logger.error(f"测试Jina AI embedding失败: {e}")
+        return {"success": False, "message": f"测试失败: {str(e)}"}
+
+@router.post("/clear-embeddings")
+async def clear_embeddings(
+    engine: CIPHybridEngine = Depends(get_engine)
+):
+    """彻底清理数据库中的所有embedding向量"""
+    try:
+        if not engine.permanent_graphiti:
+            await engine.initialize()
+
+        # 清理所有embedding向量
+        driver = engine.permanent_graphiti.driver
+
+        # 检查清理前的状态
+        edge_count_before, _, _ = await driver.execute_query(
+            "MATCH ()-[e:RELATES_TO]->() WHERE e.fact_embedding IS NOT NULL RETURN count(*) as count",
+            routing_='r'
+        )
+        node_count_before, _, _ = await driver.execute_query(
+            "MATCH (n:Entity) WHERE n.name_embedding IS NOT NULL RETURN count(*) as count",
+            routing_='r'
+        )
+
+        logger.info(f"清理前: {edge_count_before[0]['count'] if edge_count_before else 0} 条边有embedding, {node_count_before[0]['count'] if node_count_before else 0} 个节点有embedding")
+
+        # 彻底清理边的embedding
+        await driver.execute_query(
+            "MATCH ()-[e:RELATES_TO]->() REMOVE e.fact_embedding",
+            routing_='w'
+        )
+
+        # 彻底清理节点的embedding
+        await driver.execute_query(
+            "MATCH (n:Entity) REMOVE n.name_embedding",
+            routing_='w'
+        )
+
+        # 检查清理后的状态
+        edge_count_after, _, _ = await driver.execute_query(
+            "MATCH ()-[e:RELATES_TO]->() WHERE e.fact_embedding IS NOT NULL RETURN count(*) as count",
+            routing_='r'
+        )
+        node_count_after, _, _ = await driver.execute_query(
+            "MATCH (n:Entity) WHERE n.name_embedding IS NOT NULL RETURN count(*) as count",
+            routing_='r'
+        )
+
+        logger.info(f"清理后: {edge_count_after[0]['count'] if edge_count_after else 0} 条边有embedding, {node_count_after[0]['count'] if node_count_after else 0} 个节点有embedding")
+        logger.info("已彻底清理所有embedding向量")
+
+        return {
+            "success": True,
+            "message": "已彻底清理所有embedding向量",
+            "before": {
+                "edges": edge_count_before[0]['count'] if edge_count_before else 0,
+                "nodes": node_count_before[0]['count'] if node_count_before else 0
+            },
+            "after": {
+                "edges": edge_count_after[0]['count'] if edge_count_after else 0,
+                "nodes": node_count_after[0]['count'] if node_count_after else 0
+            }
+        }
+
+    except Exception as e:
+        logger.error(f"清理embedding向量失败: {e}")
+        return {"success": False, "message": f"清理失败: {str(e)}"}
+
+@router.post("/rebuild-embeddings")
+async def rebuild_embeddings(
+    engine: CIPHybridEngine = Depends(get_engine)
+):
+    """重新生成所有embedding向量"""
+    try:
+        if not engine.permanent_graphiti:
+            await engine.initialize()
+
+        logger.info("开始重新生成所有embedding向量...")
+
+        # 获取所有需要embedding的数据
+        driver = engine.permanent_graphiti.driver
+        embedder = engine.permanent_graphiti.embedder
+
+        # 重新生成边的embedding
+        edge_records, _, _ = await driver.execute_query(
+            "MATCH ()-[e:RELATES_TO]->() WHERE e.fact IS NOT NULL RETURN e.uuid as uuid, e.fact as fact LIMIT 50",
+            routing_='r'
+        )
+
+        logger.info(f"找到 {len(edge_records)} 条边需要重新生成embedding")
+
+        for i, record in enumerate(edge_records):
+            try:
+                uuid = record["uuid"]
+                fact = record["fact"]
+
+                # 生成新的embedding
+                embedding = await embedder.create(fact)
+
+                # 更新数据库
+                await driver.execute_query(
+                    "MATCH ()-[e:RELATES_TO]->() WHERE e.uuid = $uuid SET e.fact_embedding = $embedding",
+                    uuid=uuid,
+                    embedding=embedding,
+                    routing_='w'
+                )
+
+                if (i + 1) % 10 == 0:
+                    logger.info(f"已处理 {i + 1}/{len(edge_records)} 条边")
+
+            except Exception as e:
+                logger.warning(f"处理边 {uuid} 失败: {e}")
+                continue
+
+        # 重新生成节点的embedding
+        node_records, _, _ = await driver.execute_query(
+            "MATCH (n:Entity) WHERE n.name IS NOT NULL RETURN n.uuid as uuid, n.name as name LIMIT 50",
+            routing_='r'
+        )
+
+        logger.info(f"找到 {len(node_records)} 个节点需要重新生成embedding")
+
+        for i, record in enumerate(node_records):
+            try:
+                uuid = record["uuid"]
+                name = record["name"]
+
+                # 生成新的embedding
+                embedding = await embedder.create(name)
+
+                # 更新数据库
+                await driver.execute_query(
+                    "MATCH (n:Entity) WHERE n.uuid = $uuid SET n.name_embedding = $embedding",
+                    uuid=uuid,
+                    embedding=embedding,
+                    routing_='w'
+                )
+
+                if (i + 1) % 10 == 0:
+                    logger.info(f"已处理 {i + 1}/{len(node_records)} 个节点")
+
+            except Exception as e:
+                logger.warning(f"处理节点 {uuid} 失败: {e}")
+                continue
+
+        logger.info("所有embedding向量重新生成完成")
+        return {
+            "success": True,
+            "message": f"成功重新生成 {len(edge_records)} 条边和 {len(node_records)} 个节点的embedding向量"
+        }
+
+    except Exception as e:
+        logger.error(f"重新生成embedding向量失败: {e}")
+        return {"success": False, "message": f"重新生成失败: {str(e)}"}
+
+@router.post("/reinitialize")
+async def reinitialize_graphiti(
+    engine: CIPHybridEngine = Depends(get_engine)
+):
+    """重新初始化Graphiti引擎"""
+    try:
+        logger.info("开始重新初始化Graphiti引擎...")
+        result = await engine.initialize()
+        if result.success:
+            logger.info("Graphiti引擎重新初始化成功")
+            return {"success": True, "message": "Graphiti引擎重新初始化成功"}
+        else:
+            logger.error(f"Graphiti引擎重新初始化失败: {result.error}")
+            return {"success": False, "message": f"重新初始化失败: {result.error}"}
+    except Exception as e:
+        logger.error(f"重新初始化过程中出错: {e}")
+        return {"success": False, "message": f"重新初始化出错: {str(e)}"}
 
 @router.get("/stats")
 async def get_graph_stats(

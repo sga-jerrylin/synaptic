@@ -120,10 +120,57 @@ class CIPHybridEngine:
     async def initialize(self) -> ProcessingResult:
         """初始化图谱数据库"""
         try:
+            # 导入必要的类
+            from graphiti_core.llm_client.config import LLMConfig
+            from graphiti_core.llm_client.openai_client import OpenAIClient
+            from graphiti_core.embedder.jina import JinaEmbedder, JinaEmbedderConfig
+            import os
+
+            # 从环境变量获取配置
+            # LLM使用DeepSeek
+            llm_api_key = os.getenv("OPENAI_API_KEY", "sk-ea98b5da86954ddcaa2ff10e5bbba2b4")
+            llm_base_url = os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com")
+            model_name = os.getenv("MODEL_NAME", "deepseek-chat")
+
+            # Embedding使用Jina AI
+            jina_api_key = os.getenv("JINA_API_KEY", "jina_32f6df967e964dd3826107bcdd4e7b3530CRKx6fuRHtqPkgTHn7EtYJQQ_X")
+            jina_base_url = "https://api.jina.ai/v1"
+            embedding_model = "jina-embeddings-v4"
+
+            logger.info(f"使用混合配置初始化Graphiti:")
+            logger.info(f"  LLM: DeepSeek ({llm_base_url}, 模型: {model_name})")
+            logger.info(f"  Embedding: Jina AI ({jina_base_url}, 模型: {embedding_model})")
+
+            # 创建LLM配置 (DeepSeek)
+            llm_config = LLMConfig(
+                api_key=llm_api_key,
+                base_url=llm_base_url,
+                model=model_name
+            )
+
+            # 创建Embedding配置 (Jina AI)
+            # 根据官方文档，jina-embeddings-v4输出2048维向量
+            embedding_config = JinaEmbedderConfig(
+                api_key=jina_api_key,
+                base_url=jina_base_url,
+                embedding_model=embedding_model,
+                task="text-matching",
+                embedding_dim=2048  # Jina Embeddings V4的官方输出维度
+            )
+
+            logger.info(f"Jina AI配置: 模型={embedding_model}, 维度={embedding_config.embedding_dim} (官方规格)")
+
+            # 创建配置好的客户端
+            llm_client = OpenAIClient(config=llm_config)
+            embedder = JinaEmbedder(config=embedding_config)
+
+            # 使用配置好的客户端初始化Graphiti
             self.permanent_graphiti = Graphiti(
                 uri=self.neo4j_uri,
                 user=self.neo4j_user,
-                password=self.neo4j_password
+                password=self.neo4j_password,
+                llm_client=llm_client,
+                embedder=embedder
             )
 
             await self.permanent_graphiti.build_indices_and_constraints()
@@ -339,7 +386,7 @@ class CIPHybridEngine:
                     query, permanent_results
                 )
             
-            logger.info(f"混合搜索完成，永久结果: {len(permanent_results.chunks)} 块")
+            logger.info(f"混合搜索完成，永久结果: {len(permanent_results)} 条边")
             
             return ProcessingResult(
                 success=True,

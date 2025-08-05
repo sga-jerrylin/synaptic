@@ -58,13 +58,13 @@ LLM_MODELS = {
     LLMProvider.DEEPSEEK: {
         "deepseek-chat": {
             "model_name": "deepseek-chat",
-            "base_url": "https://api.deepseek.com/v1",
+            "base_url": "https://api.deepseek.com",
             "max_tokens": 4000,
             "temperature": 0.7
         },
         "deepseek-reasoner": {
             "model_name": "deepseek-reasoner",
-            "base_url": "https://api.deepseek.com/v1",
+            "base_url": "https://api.deepseek.com",
             "max_tokens": 4000,
             "temperature": 0.7
         }

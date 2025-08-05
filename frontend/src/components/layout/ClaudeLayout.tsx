@@ -1,12 +1,12 @@
 'use client';
 
 import React, { useState } from 'react';
-import { 
-  MessageSquare, 
-  Plus, 
-  Zap, 
-  Search, 
-  Calendar,
+import {
+  MessageSquare,
+  Plus,
+  Zap,
+  Search,
+  FileText,
   MoreHorizontal,
   Settings,
   HelpCircle,
@@ -27,15 +27,9 @@ const ClaudeLayout: React.FC<ClaudeLayoutProps> = ({ children }) => {
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
 
   const mainMenuItems = [
-    { 
-      icon: Plus, 
-      label: '新对话', 
-      href: '/chat/new',
-      className: 'text-gray-700 hover:bg-gray-100'
-    },
-    { 
-      icon: MessageSquare, 
-      label: '智能问答', 
+    {
+      icon: MessageSquare,
+      label: '智能问答',
       href: '/chat',
       className: 'text-gray-700 hover:bg-gray-100'
     },
@@ -51,9 +45,9 @@ const ClaudeLayout: React.FC<ClaudeLayoutProps> = ({ children }) => {
       href: '/search',
       className: 'text-gray-700 hover:bg-gray-100'
     },
-    { 
-      icon: Calendar, 
-      label: '文档管理', 
+    {
+      icon: FileText,
+      label: '文档管理',
       href: '/documents',
       className: 'text-gray-700 hover:bg-gray-100'
     },

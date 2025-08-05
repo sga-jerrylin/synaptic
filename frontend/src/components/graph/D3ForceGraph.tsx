@@ -76,6 +76,18 @@ const D3ForceGraph: React.FC<D3ForceGraphProps> = ({
 
     console.log('D3ForceGraph rendering with:', { nodes: nodes.length, links: links.length });
 
+    // 验证链接数据的完整性
+    const nodeIds = new Set(nodes.map(n => n.id));
+    const validLinks = links.filter(link => {
+      const sourceId = typeof link.source === 'string' ? link.source : link.source.id;
+      const targetId = typeof link.target === 'string' ? link.target : link.target.id;
+      return nodeIds.has(sourceId) && nodeIds.has(targetId);
+    });
+
+    if (validLinks.length !== links.length) {
+      console.warn('Some links reference non-existent nodes and will be filtered out');
+    }
+
     // 如果有选中节点，不要重新渲染（避免破坏静态高亮效果）
     if (selectedNodeIdRef.current) {
       console.log('Skipping re-render because node is selected:', selectedNodeIdRef.current);
@@ -99,7 +111,7 @@ const D3ForceGraph: React.FC<D3ForceGraphProps> = ({
 
     // 创建力导向模拟
     const simulation = d3.forceSimulation<Node>(nodes)
-      .force("link", d3.forceLink<Node, Link>(links)
+      .force("link", d3.forceLink<Node, Link>(validLinks)
         .id(d => d.id)
         .distance(100)
         .strength(0.5)
@@ -112,7 +124,7 @@ const D3ForceGraph: React.FC<D3ForceGraphProps> = ({
     const link = g.append("g")
       .attr("class", "links")
       .selectAll("line")
-      .data(links)
+      .data(validLinks)
       .join("line")
       .attr("stroke", d => (d as any).isTemporary ? "#fbbf24" : "#999")
       .attr("stroke-opacity", 0.8)
@@ -173,7 +185,7 @@ const D3ForceGraph: React.FC<D3ForceGraphProps> = ({
           .attr("x2", (d: any) => d.target.x)
           .attr("y2", (d: any) => d.target.y);
 
-        const connectedNodes = newSelectedId ? analyzeNodeRelations(newSelectedId, links) : new Set();
+        const connectedNodes = newSelectedId ? analyzeNodeRelations(newSelectedId, validLinks) : new Set();
 
         // 强化高亮对比 - 选中节点高亮，关联节点低亮，其他节点灰色
         node
